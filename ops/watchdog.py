@@ -6,7 +6,9 @@ Problems go straight to the owner's Feishu group bot. Owner's rules (2026-11-27)
 happens, say it once, and only what just happened (no 已恢复, no daily summary, no earlier chat).
 - An ongoing problem is sent once when it starts; nothing while it lasts or when it clears.
 - The same kind of log event (token 余额不足, AI errors, risk words...) at most once a day.
-- Each refunded order once: buyer's Xianyu nickname, item, amount, signed or not.
+- Each refunded order once: buyer's Xianyu nickname, item, amount, signed or not, order number.
+- Each order the buyer shipped back once (card 「我已操作退货」): nickname, item, amount, order number.
+  The card has no return tracking number.
 - Each unhappy paid buyer once (the first time the AI sends them the 「让您不满意了…可以直接退货」 script):
   buyer's Xianyu nickname, item, order stage and that message.
 - The nickname is there because the owner asked (2026-11-27). Never the receiver's real name, address or phone.
@@ -152,7 +154,7 @@ def order_events(st):
                 nick = chat_nick
             head = "💸 有人申请退款" if status == "refunding" else "💸 有一单退款了"
             msgs.append(f"{head}：买家「{clip(nick, 30) or '未知'}」\n{clip(title, 40) or '（未知商品）'}　¥{amount}"
-                        f"　{'已签收' if signed else '未签收'}")
+                        f"　{'已签收' if signed else '未签收'}\n订单号：{no}")
         cur[no] = status
     st["refund_seen"] = cur
 
@@ -177,6 +179,37 @@ def order_events(st):
         stage = "已签收" if signed and status in ("shipped", "pending_ship") else STAGE.get(status, "查不到订单")
         msgs.append(f"😟 买家不满意（AI 已引导退货）：买家「{clip(nick, 30) or '未知'}」\n"
                     f"{clip(title, 40) or '（未知商品）'}　{stage}\n买家说：「{clip(src, 80)}」")
+    del told[:-500]
+    return msgs
+
+
+def return_shipped_events(st, since):
+    """Buyer shipped the painting back (Xianyu card 「我已操作退货」 in the IM log) -> one message per order.
+    The card has the order number but not the return tracking number."""
+    msgs = []
+    told = st.setdefault("return_told", [])
+    orders = []
+    for ln in log_lines([WS_LOG], since):
+        if "我已操作退货" not in ln:
+            continue
+        m = re.search(r"orderId=(\d{10,})", ln)
+        if m and m.group(1) not in told and m.group(1) not in orders:
+            orders.append(m.group(1))
+    for no in orders:
+        rows = db("SELECT o.amount, (SELECT title FROM xy_catalog_items c WHERE c.item_id=o.item_id LIMIT 1), "
+                  "COALESCE(NULLIF(o.buyer_fish_nick,''), NULLIF(o.buyer_nick,'')), "
+                  "(SELECT l.sender_user_name FROM xy_auto_reply_message_logs l WHERE l.sender_user_id=o.buyer_id "
+                  "AND l.sender_user_name<>'' AND l.decision_reason NOT IN ('self_message','system_message') "
+                  "AND l.sender_user_name NOT LIKE '%%*%%' AND l.sender_user_name NOT LIKE '买家%%' "
+                  "AND l.sender_user_name NOT REGEXP '退款|退货|订单|发货|签收|付款|拍下' "
+                  "AND l.sender_user_name <> COALESCE(l.source_message,'') ORDER BY l.id DESC LIMIT 1) "
+                  "FROM xy_orders o WHERE o.order_no=%s LIMIT 1", [no])
+        amount, title, nick, chat_nick = rows[0] if rows else (None, None, None, None)
+        if chat_nick and (not nick or "*" in str(nick)):
+            nick = chat_nick
+        msgs.append(f"📦 买家已寄回：买家「{clip(nick, 30) or '未知'}」\n{clip(title, 40) or '（未知商品）'}"
+                    + (f"　¥{amount}" if amount is not None else "") + f"\n订单号：{no}\n请留意查收，收到货确认没问题再同意退款。")
+        told.append(no)
     del told[:-500]
     return msgs
 
@@ -309,11 +342,16 @@ def main():
     for k in list(st["open"]):
         if k not in probs:
             st["open"].pop(k)   # cleared: forget it silently, so it is reported again if it comes back
-    prev_orders = (st.get("refund_seen"), st.get("complaint_last_id"), list(st.get("complaint_buyers", [])))
+    prev_orders = (st.get("refund_seen"), st.get("complaint_last_id"), list(st.get("complaint_buyers", [])),
+                   list(st.get("return_told", [])))
     try:
         msgs += order_events(st)
     except Exception as e:
         print("order events failed:", type(e).__name__)
+    try:
+        msgs += return_shipped_events(st, since)
+    except Exception as e:
+        print("return events failed:", type(e).__name__)
     if msgs:
         try:
             if not send("\n".join(msgs)):
@@ -322,7 +360,7 @@ def main():
             # nothing reached the owner: rescan the same log window next run and treat everything as unsent
             st["last_check"] = since
             if prev_orders[0] is not None:
-                st["refund_seen"], st["complaint_last_id"], st["complaint_buyers"] = prev_orders
+                st["refund_seen"], st["complaint_last_id"], st["complaint_buyers"], st["return_told"] = prev_orders
             for k in probs:
                 if k in st["open"] and st["open"][k]["sent"] == t:
                     st["open"][k]["sent"] = 0

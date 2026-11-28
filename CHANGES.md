@@ -1,5 +1,11 @@
 # 改动记录
 
+## 2026-11-28 — Watchdog: order number in refund alerts; 「买家已寄回」 alert
+
+- Refund messages now end with the order number.
+- New: when Xianyu sends the 「我已操作退货」 card (the buyer shipped the painting back), Feishu gets 「📦 买家已寄回」 with the buyer's nickname, the item, the amount and the order number, plus a reminder to check the parcel before agreeing to the refund. One message per order. The 10 returns already in the log were marked as told, so no backlog was sent.
+- Not available: the return tracking number (the card doesn't carry it) and the outgoing tracking number (shipping is done by hand in the app, and the number isn't stored).
+
 ## 2026-11-27 — Watchdog: buyer nickname in refund and complaint alerts
 
 - Owner asked for the buyer's name. Refund and 「买家不满意」 messages now start with the buyer's Xianyu nickname, so the owner can find the chat. The receiver's real name, address and phone are still never sent.
