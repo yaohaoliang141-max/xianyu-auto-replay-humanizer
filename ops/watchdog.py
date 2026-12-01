@@ -250,6 +250,11 @@ def checks(since):
     g = hit(ws, r"签收问候：订单.*(重试3次都没发出去|等了15分钟)")
     if g:
         p["greeting"] = f"有 {len(g)} 个订单的签收问候没发出去，请到闲鱼手动给买家发一下。"
+    ra = hit(ws, r"同意退货提醒：订单.*(重试3次都没发出去|等了15分钟)")
+    if ra:
+        nos = sorted(set(re.findall(r"订单 (\d+)", "\n".join(ra))))
+        p["greeting"] = (p.get("greeting", "") + f"同意退货后的运费险说明没发出去（订单号 {'、'.join(nos)}），"
+                         "请到闲鱼手动告诉买家：寄回先垫付运费，退货签收后运费险会赔付。").strip()
     if hit(ws, r"检测到需要滑块验证|FAIL_SYS_USER_VALIDATE"):
         p["slider"] = "闲鱼要求滑块验证 / 账号验证，可能需要你在手机上处理一下。"
     risk = hit(ws, r"违规|处罚|封禁|账号异常|限制登录|风险账号")

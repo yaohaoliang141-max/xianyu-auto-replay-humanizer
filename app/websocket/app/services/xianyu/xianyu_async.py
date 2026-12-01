@@ -977,6 +977,15 @@ class XianyuAsync:
                     msg_time = parsed_message.get("msg_time", "")
                     is_plain_text = bool(parsed_message.get("is_plain_text", False))
                     
+                    # 店主要求（2026-12-01）：点了同意退货 → 给买家发运费险说明（每单一次）
+                    if "我已同意退货申请" in str(send_message):
+                        import re as _re
+                        _m = _re.search(r"orderId=(\d+)", json.dumps(raw_message, ensure_ascii=False))
+                        if _m:
+                            asyncio.create_task(self._send_return_agreed_msg(_m.group(1)))
+                        else:
+                            logger.warning(f"【{self.cookie_id}】同意退货卡片里没找到订单号，未发运费险说明")
+
                     # 处理订单状态（获取订单详情）
                     await self._process_order_status(raw_message, send_message, item_id, send_user_id, msg_time)
                     from app.services.xianyu.paid_ack import acknowledge_payment
@@ -1682,12 +1691,26 @@ class XianyuAsync:
     SIGNED_GREETING = ("亲，画已经签收啦，希望您喜欢😊", "不满意可以直接退货，有运费险的～")
 
     async def _send_signed_greeting(self, order_no: str) -> None:
-        """订单签收后给买家发固定问候（两条）。同一订单只发一次（闲鱼有时会重复推送签收通知）；
-        已退款/已关闭的订单不发。订单还没同步进来就每分钟再查，最多等15分钟；发送失败重试3次，
-        全部失败就撤销「已发送」标记，之后再来签收通知还能补发。"""
+        await self._send_order_msgs_once(order_no, self.SIGNED_GREETING, "signed_greeting_sent", "签收问候")
+
+    # 店主要求（2026-12-01）：店主点了「同意退货」后，告诉买家先垫付运费、退货签收后运费险会赔付（每单只发一次，
+    # 措辞店主已定：不写赔付时效，不写店主赔钱）
+    RETURN_AGREED_MSG = ("已经同意退货啦～这单有退货运费险，是平台规则，寄回时运费先垫付一下，退货签收后保险会把运费赔付给您的。"
+                         "放心寄，不会让您自己出运费的🙏",)
+
+    async def _send_return_agreed_msg(self, order_no: str) -> None:
+        await self._send_order_msgs_once(order_no, self.RETURN_AGREED_MSG, "return_agreed_msg_sent", "同意退货提醒",
+                                         skip_statuses=("cancelled",))
+
+    async def _send_order_msgs_once(self, order_no: str, msgs: tuple, flag: str, label: str,
+                                    skip_statuses: tuple = ("refunded", "cancelled")) -> None:
+        """给这个订单的买家发固定消息。同一订单只发一次（metadata 里的 flag 标记；闲鱼有时会重复推送同一通知）；
+        状态在 skip_statuses 里的不发。订单还没同步进来就每分钟再查，最多等15分钟；发送失败重试3次，
+        全部失败就撤销标记，之后再来同样的通知还能补发。"""
         from sqlalchemy import text as _text
         from common.db.session import async_session_maker
-        log = f"【{self.cookie_id}】签收问候：订单 {order_no}"
+        log = f"【{self.cookie_id}】{label}：订单 {order_no}"
+        path = "$." + flag
         await asyncio.sleep(random.uniform(5, 15))
         row = None
         for attempt in range(16):
@@ -1695,7 +1718,7 @@ class XianyuAsync:
                 async with async_session_maker() as session:
                     row = (await session.execute(_text(
                         "SELECT status, buyer_id, chat_id, item_id, account_id FROM xy_orders WHERE order_no = :o LIMIT 1"),
-                        {"o": order_no})).first()
+                        {"o": order_no, "p": path})).first()
             except Exception as e:
                 logger.warning(f"{log} 查订单失败: {e}")
             if row:
@@ -1710,7 +1733,7 @@ class XianyuAsync:
         if str(account_id or "") != str(self.cookie_id):
             logger.warning(f"{log} 不属于当前账号，未发送")
             return
-        if status in ("refunded", "cancelled"):
+        if status in skip_statuses:
             logger.info(f"{log} 状态 {status}，不发送")
             return
         if not buyer_id:
@@ -1719,9 +1742,9 @@ class XianyuAsync:
         try:
             async with async_session_maker() as session:
                 claimed = await session.execute(_text(
-                    "UPDATE xy_orders SET metadata = JSON_SET(COALESCE(metadata, JSON_OBJECT()), '$.signed_greeting_sent', "
+                    "UPDATE xy_orders SET metadata = JSON_SET(COALESCE(metadata, JSON_OBJECT()), :p, "
                     "CAST(NOW() AS CHAR)) WHERE order_no = :o "
-                    "AND JSON_EXTRACT(COALESCE(metadata, JSON_OBJECT()), '$.signed_greeting_sent') IS NULL"), {"o": order_no})
+                    "AND JSON_EXTRACT(COALESCE(metadata, JSON_OBJECT()), :p) IS NULL"), {"o": order_no, "p": path})
                 await session.commit()
         except Exception as e:
             logger.warning(f"{log} 标记失败，未发送: {e}")
@@ -1736,14 +1759,14 @@ class XianyuAsync:
                     if not item_id:
                         raise RuntimeError("缺少会话和商品ID")
                     chat_id = await self.create_chat_conversation(str(buyer_id), str(item_id))
-                while next_i < len(self.SIGNED_GREETING):
+                while next_i < len(msgs):
                     if next_i:
                         await asyncio.sleep(random.uniform(2, 4))
-                    res = await self.send_msg(self.ws, str(chat_id), str(buyer_id), self.SIGNED_GREETING[next_i])
+                    res = await self.send_msg(self.ws, str(chat_id), str(buyer_id), msgs[next_i])
                     if not (isinstance(res, dict) and res.get("success")):
                         raise RuntimeError(f"第{next_i + 1}条发送失败: {res}")
                     next_i += 1
-                logger.info(f"{log} 已发送（{len(self.SIGNED_GREETING)}条）, chat_id={chat_id}")
+                logger.info(f"{log} 已发送（{len(msgs)}条）, chat_id={chat_id}")
                 return
             except Exception as e:
                 logger.warning(f"{log} 第{attempt + 1}次发送没成功: {e}")
@@ -1752,12 +1775,12 @@ class XianyuAsync:
         try:
             async with async_session_maker() as session:
                 await session.execute(_text(
-                    "UPDATE xy_orders SET metadata = JSON_REMOVE(metadata, '$.signed_greeting_sent') WHERE order_no = :o"),
-                    {"o": order_no})
+                    "UPDATE xy_orders SET metadata = JSON_REMOVE(metadata, :p) WHERE order_no = :o"),
+                    {"o": order_no, "p": path})
                 await session.commit()
         except Exception as e:
             logger.warning(f"{log} 撤销已发送标记失败: {e}")
-        logger.error(f"{log} 重试3次都没发出去（已发 {next_i}/{len(self.SIGNED_GREETING)} 条），已撤销标记，下次签收通知会补发")
+        logger.error(f"{log} 重试3次都没发出去（已发 {next_i}/{len(msgs)} 条），已撤销标记，下次同样的通知会补发")
 
     async def _handle_rate_request_message(self, parsed_message: dict, websocket) -> None:
         """处理评价请求消息，自动评价买家（参照旧框架message_handler_core.py）

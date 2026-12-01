@@ -1,5 +1,14 @@
 # 改动记录
 
+## 2026-12-01 — After 「同意退货」: tell the buyer the 运费险 covers return postage
+
+- Owner's request, relayed by the 「闲鱼与阿里巴巴退货对账」 session. When the owner taps 同意退货, the card 「[我已同意退货申请]」 (a card-update message from the shop's own account, with orderId) now makes the buyer get one fixed message: 「已经同意退货啦～这单有退货运费险，是平台规则，寄回时运费先垫付一下，退货签收后保险会把运费赔付给您的。放心寄，不会让您自己出运费的🙏」. The wording is the owner's; there is no payout time and no promise that the owner pays.
+- Sent once per order (`xy_orders.metadata.return_agreed_msg_sent`); only cancelled orders are skipped. The 21 orders already agreed before this change were pre-marked, so nobody got it late.
+- Code (`xianyu_async.py`, image `return-agree-ws-20261201`): the signed-for greeting's send-once logic is now a shared `_send_order_msgs_once(order_no, msgs, flag, label, skip_statuses)`. It waits up to 15 min for the order, retries 3 times, and un-marks on failure. The greeting's behaviour is unchanged.
+- No overlap with the fixed replies to the buyer's own 退款/退货 request cards.
+- A failed send is pushed to Feishu by `ops/watchdog.py` with the order number. `ops/daily-check.sh` reports `return_agreed_msg_sent / _failed`.
+- Rollback: `migration/return-agree-20261201/restore.sh`.
+
 ## 2026-12-01 — Detail questions: 「就是详情图里那样」, never 「问下店主」
 
 - Owner: questions about details shouldn't get 「问下店主」. Prompt changes:
