@@ -74,6 +74,17 @@ _SHIPPED_RULE = ("——已发货阶段：买家只要表达不满意（嫌不�
 _FAKE10_MARK = "[店主规则：此买家问过假一赔十，发货前不再回复]"
 # 店主要求（2026-11-26）：买过的买家（已发货/已签收/退款中）每条消息先单独判断一次是不是不满意，
 # 判断为不满意就直接发道歉+退货话术；不是的话再走正常回复（正常回复里AI标了[不满意]也照样发退货话术）
+# 店主要求（2026-12-01）：同意退货并发了运费险说明后，买家再有疑问才发这一条；买家回「可以」「好的」就不发
+_RETURN_NOTE3 = "小店利润很薄，但每一单都给您买了运费险，希望您能用上运费险哦～如果选择到付的话，我这边是会拒收的，真的非常不好意思🙏"
+_RETURN_DOUBT_PROMPT = (
+    "你是闲鱼卖家的售后助手，只做判断，不回复买家。卖家已经同意了买家的退货，并告诉买家：这单有退货运费险，"
+    "寄回时运费先垫付一下，退货签收后运费会退到支付宝。现在判断买家回的这条消息属于哪一类，按意思判断，不看关键词，"
+    "只回答下面三个词之一：\n"
+    "答应：好的、可以、行、知道了、收到、明白、谢谢、马上寄等，没有疑问也没有不情愿。\n"
+    "有疑问：对退货、寄回、运费、垫付、运费险、到付、怎么寄有疑问或不放心，或者不情愿、不想自己出运费、问能不能到付、"
+    "嫌麻烦、抱怨、讨价还价。\n"
+    "其他：和退货、运费无关的别的话。"
+)
 _DISSATISFIED_PROMPT = (
     "你是闲鱼卖家的售后助手，只做一件事：判断买家最新这条消息的态度。这位买家已经买了画，订单已发货或已收货。\n"
     "结合对话历史，按意思判断，不看关键词。只能回答下面三个词之一：\n"
@@ -873,6 +884,29 @@ class AIReplyEngine:
             return "手绘款"
         return "高清艺术微喷款"
 
+    async def _pending_return_note(self, chat_id: str, user_id: str, db_session: AsyncSession):
+        """这个买家有没有「7天内同意了退货、发过运费险说明、第3条还没处理」的订单 → 订单号或 None。
+        上线前就同意过的单（标记是 pre-deploy）不算。"""
+        from sqlalchemy import text as _t
+        from datetime import datetime as _dt, timedelta as _td
+        since = (_dt.now() - _td(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+        row = (await db_session.execute(_t(
+            "SELECT order_no FROM xy_orders WHERE (chat_id = :c OR buyer_id = :u) "
+            "AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.return_agreed_msg_sent')) >= :s "
+            "AND JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.return_agreed_msg_sent')) LIKE :y "
+            "AND JSON_EXTRACT(metadata, '$.return_note3') IS NULL ORDER BY id DESC LIMIT 1"),
+            {"c": chat_id or "-", "u": str(user_id or "-"), "s": since, "y": "20%"})).first()
+        return row[0] if row else None
+
+    async def _claim_return_note(self, order_no: str, mark: str, db_session: AsyncSession) -> bool:
+        """第3条每单只处理一次：sent=已发，skipped=买家答应了不发。抢到标记才算数。"""
+        from sqlalchemy import text as _t
+        r = await db_session.execute(_t(
+            "UPDATE xy_orders SET metadata = JSON_SET(metadata, '$.return_note3', :m) "
+            "WHERE order_no = :o AND JSON_EXTRACT(metadata, '$.return_note3') IS NULL"), {"m": mark, "o": order_no})
+        await db_session.commit()
+        return bool(r.rowcount)
+
     async def _lookup_order_status(self, chat_id: str, item_id: str, db_session: AsyncSession, user_id: str = "") -> str:
         """只要给AI看的订单状态文字（兼容旧调用）。"""
         return (await self._lookup_order(chat_id, item_id, db_session, user_id))[1]
@@ -1217,6 +1251,24 @@ class AIReplyEngine:
                     if provider_type == "anthropic":
                         return await self._call_anthropic_api(settings, msgs)
                     return await self._call_openai_api(settings, msgs)
+
+                # 店主要求（2026-12-01）：同意退货后买家再有疑问 → 发第3条（利润薄、别选到付），每单一次；回「可以」就再也不发
+                if not fixed_reply:
+                    try:
+                        _note_order = await self._pending_return_note(chat_id, user_id, db_session)
+                        if _note_order:
+                            _v = str(await _call_ai([
+                                {"role": "system", "content": _RETURN_DOUBT_PROMPT},
+                                {"role": "user", "content": f"【只做判断，不要回复买家】\n买家消息：「{message}」\n\n"
+                                                            "这条消息属于（只回答 答应、有疑问、其他 之一）："},
+                            ]) or "").strip()
+                            logger.info(f"【{cookie_id}】同意退货后买家回复判断: {_v[:6]} | 订单 {_note_order} | {str(message)[:50]}")
+                            if _v.startswith("有疑问") or _v.startswith("答应"):
+                                _mark = "sent" if _v.startswith("有疑问") else "skipped"
+                                if await self._claim_return_note(_note_order, _mark, db_session) and _mark == "sent":
+                                    fixed_reply = reply = _RETURN_NOTE3
+                    except Exception as e:
+                        logger.warning(f"【{cookie_id}】同意退货后疑问判断失败，走正常回复: {e}")
 
                 complaint_forced = False
                 if not fixed_reply and (signed_now or shipped_now):

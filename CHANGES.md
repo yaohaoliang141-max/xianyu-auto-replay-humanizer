@@ -1,5 +1,18 @@
 # 改动记录
 
+## 2026-12-01 — 同意退货: two messages, and a third only if the buyer has doubts
+
+- After 同意退货, the buyer now gets 2 messages (`xianyu_async.py`):
+  1. the 运费险 note;
+  2. 「您直接在闲鱼上操作退货寄回，运费先付一下就行，退货签收后运费24小时内会直接退到您支付宝～平台这样做是怕有人骗保，这个一定会赔付的，放心哈🙏」.
+  - The owner chose the 24h / 一定会赔付 wording after being told the payout time can't be verified.
+- 3rd message, `_RETURN_NOTE3` 「小店利润很薄…如果选择到付的话，我这边是会拒收的，真的非常不好意思🙏」 (`ai_reply_engine.py`):
+  - When: the buyer's next reply shows doubt or reluctance about the return or postage (asks about postage, 到付, 运费险, how to ship, 嫌麻烦). An extra AI check `_RETURN_DOUBT_PROMPT` decides 答应/有疑问/其他.
+  - If the buyer answers 答应 (「可以」「好的」), it is never sent. 其他 → normal reply, checked again on the next message.
+  - Once per order (`metadata.return_note3` = sent/skipped), within 7 days after the agreement. Orders agreed before 2026-12-01 21:21 (`pre-deploy`) don't count.
+  - Test: 10/10 replies classified as intended.
+- Image `return-note3-ws-20261201`. Rollback: `migration/return-note3-20261201/restore.sh`.
+
 ## 2026-12-01 — Fix: the 「同意退货」 card also arrives as an ordinary message
 
 - Problem: at 22:02 the owner agreed a return and nothing was sent. 「[我已同意退货申请]」 sometimes arrives as a card-update (handled), and sometimes as an ordinary chat message from the shop's own account (「手动发出」, also at 18:56), which wasn't watched.
