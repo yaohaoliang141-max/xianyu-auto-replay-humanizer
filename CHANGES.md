@@ -1,5 +1,15 @@
 # 改动记录
 
+## 2026-12-01 — Detail questions: 「就是详情图里那样」, never 「问下店主」
+
+- Owner: questions about details shouldn't get 「问下店主」. Prompt changes:
+  - Details the description doesn't cover (frame material, what's in the picture, signature, workmanship): 「就是详情图里那样的哦，可以放大看看～」.
+  - A buyer's photo (「是这种框吗」): 「以我们详情图为准哦，就是图里那样的～」.
+  - Other styles: 「看看店里其他宝贝」. Stock count: 「有货的，放心拍～」, with no number.
+  - The 「问下店主」 fallback is gone. The 「店主正在工作，今天一定联系你」 line for 「是不是AI/找真人」 is unchanged.
+- The 4 newest listings had no description in the catalog. They were synced with the read-only seller edit-detail API, so all 73 now have one.
+- Tested on 6 detail questions before switching. Rollback: `migration/detail-pics-20261201/restore.sh`.
+
 ## 2026-11-28 — Watchdog: order number in refund alerts; 「买家已寄回」 alert
 
 - Refund messages now end with the order number.
