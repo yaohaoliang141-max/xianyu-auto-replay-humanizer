@@ -1,5 +1,12 @@
 # 改动记录
 
+## 2026-12-01 — Fix: the 「同意退货」 card also arrives as an ordinary message
+
+- Problem: at 22:02 the owner agreed a return and nothing was sent. 「[我已同意退货申请]」 sometimes arrives as a card-update (handled), and sometimes as an ordinary chat message from the shop's own account (「手动发出」, also at 18:56), which wasn't watched.
+- Fix (`xianyu_async.py`, image `return-agree2-ws-20261201`): both paths call `_maybe_return_agreed()`. The per-order flag still guarantees one message per order.
+- The missed buyer (order 3316608410075096695) got the message through the internal send-message endpoint, and the flag was set.
+- Rollback: `migration/return-agree2-20261201/restore.sh`.
+
 ## 2026-12-01 — After 「同意退货」: tell the buyer the 运费险 covers return postage
 
 - Owner's request, relayed by the 「闲鱼与阿里巴巴退货对账」 session. When the owner taps 同意退货, the card 「[我已同意退货申请]」 (a card-update message from the shop's own account, with orderId) now makes the buyer get one fixed message: 「已经同意退货啦～这单有退货运费险，是平台规则，寄回时运费先垫付一下，退货签收后保险会把运费赔付给您的。放心寄，不会让您自己出运费的🙏」. The wording is the owner's; there is no payout time and no promise that the owner pays.

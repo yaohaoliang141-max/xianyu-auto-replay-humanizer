@@ -732,6 +732,9 @@ class XianyuAsync:
                     msg_time = parsed_message.get("msg_time", "")
                     is_plain_text = bool(parsed_message.get("is_plain_text", False))
                     
+                    # 店主要求（2026-12-01）：点了同意退货 → 给买家发运费险说明（这张卡有时走普通消息）
+                    self._maybe_return_agreed(send_message, raw_message)
+
                     # 0. 检查是否是自己发出的消息，且包含重发货触发关键字。
                     # 这是卖家主动操作，不参与普通文本自动发货拦截。
                     myid = getattr(self, 'myid', self.cookie_id)
@@ -978,13 +981,7 @@ class XianyuAsync:
                     is_plain_text = bool(parsed_message.get("is_plain_text", False))
                     
                     # 店主要求（2026-12-01）：点了同意退货 → 给买家发运费险说明（每单一次）
-                    if "我已同意退货申请" in str(send_message):
-                        import re as _re
-                        _m = _re.search(r"orderId=(\d+)", json.dumps(raw_message, ensure_ascii=False))
-                        if _m:
-                            asyncio.create_task(self._send_return_agreed_msg(_m.group(1)))
-                        else:
-                            logger.warning(f"【{self.cookie_id}】同意退货卡片里没找到订单号，未发运费险说明")
+                    self._maybe_return_agreed(send_message, raw_message)
 
                     # 处理订单状态（获取订单详情）
                     await self._process_order_status(raw_message, send_message, item_id, send_user_id, msg_time)
@@ -1697,6 +1694,17 @@ class XianyuAsync:
     # 措辞店主已定：不写赔付时效，不写店主赔钱）
     RETURN_AGREED_MSG = ("已经同意退货啦～这单有退货运费险，是平台规则，寄回时运费先垫付一下，退货签收后保险会把运费赔付给您的。"
                          "放心寄，不会让您自己出运费的🙏",)
+
+    def _maybe_return_agreed(self, send_message, raw_message) -> None:
+        """「[我已同意退货申请]」卡片（卡片更新或普通消息都可能）→ 安排发运费险说明。同一订单只发一次由标记保证。"""
+        if "我已同意退货申请" not in str(send_message or ""):
+            return
+        import re as _re
+        _m = _re.search(r"orderId=(\d+)", json.dumps(raw_message, ensure_ascii=False, default=str))
+        if _m:
+            asyncio.create_task(self._send_return_agreed_msg(_m.group(1)))
+        else:
+            logger.warning(f"【{self.cookie_id}】同意退货卡片里没找到订单号，未发运费险说明")
 
     async def _send_return_agreed_msg(self, order_no: str) -> None:
         await self._send_order_msgs_once(order_no, self.RETURN_AGREED_MSG, "return_agreed_msg_sent", "同意退货提醒",
