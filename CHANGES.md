@@ -1,5 +1,17 @@
 # 改动记录
 
+## 2026-12-03 — Account banned: one line for returns and complaints
+
+The owner says the account was banned after a competitor's report. When a buyer asks to return or says the painting is bad, they now get one fixed message:
+「本号已经收到同行举报被封号了，之后不会再回复消息。不满意直接申请退货退款就行，这边会处理的🙏」
+
+- `ai_reply_engine.py` (image `banned-return-ws-20261203`):
+  - `_BANNED_RETURN_REPLY` replaces the 3-message refund-card reply (退货退款 / 退款 / 修改退款) and the 5-message after-shipping complaint reply.
+  - The 退款中 stage line tells the AI to use the same sentence when the buyer asks when it will be handled.
+- Prompt (`prompts/ai-reply-prompt.txt`): a top-priority 售后 rule. At any order stage, a buyer who wants to return, refund, cancel or no longer wants the item gets only this sentence. The old 「申请后12小时内会同意」 line is gone.
+- Unchanged: the signed-for greeting, the 同意退货 运费险 messages, normal product answers, and the apology-only reply after a refund is done.
+- Tested with 7 model calls: return/refund/cancel requests before shipping → the sentence; a frame question → a normal answer; a complaint after shipping → `[不满意]`.
+
 ## 2026-12-01 — 同意退货: two messages, and a third only if the buyer has doubts
 
 - After 同意退货, the buyer now gets 2 messages (`xianyu_async.py`):

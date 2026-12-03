@@ -123,7 +123,7 @@ services:
 
   websocket:
     <<: *app
-    image: xianyu-local:return-note3-ws-20261201
+    image: xianyu-local:banned-return-ws-20261203
     environment:
       <<: *app-env
       PAID_ACK_ENABLED_AT: "1794862147"
